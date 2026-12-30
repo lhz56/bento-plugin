@@ -1,0 +1,15 @@
+{
+  "name": "bento",
+  "owner": {
+    "name": "Lin Zaw"
+  },
+  "description": "See what your agent really changed.",
+  "plugins": [
+    {
+      "name": "bento",
+      "source": "./",
+      "description": "See your project as a city, and what your agent really changed in it: what mattered, what could break, and what it didn't tell you. Runs on your computer; no AI, no account.",
+      "version": "0.1.0"
+    }
+  ]
+}
