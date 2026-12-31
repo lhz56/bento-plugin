@@ -2468,6 +2468,11 @@ function symbols(text, p) {
     }
     let depth = 0, opened = !1;
     for (let i = at; i < m.length; i++) {
+      if (depth === 0 && !opened && /[\w$]<\s*$/.test(m[i])) {
+        let j2 = i + 1;
+        for (; j2 < m.length && j2 - i < 60 && (!m[j2].trim() || indentOf(m[j2]) > base2); ) j2++;
+        /^\s*>/.test(m[j2] || "") && (i = j2);
+      }
       for (let c of m[i])
         "([{".includes(c) ? (depth++, opened = !0) : ")]}".includes(c) && depth--;
       if (depth < 0) return Math.max(at, i - 1);
@@ -2480,6 +2485,11 @@ function symbols(text, p) {
         return i;
     }
     return m.length - 1;
+  }, opensLater = (i) => {
+    if (!/\(\s*$/.test(m[i])) return !1;
+    let j = i + 1;
+    for (; j < m.length && j - i < 60 && (!m[j].trim() || indentOf(m[j]) > indentOf(m[i])); ) j++;
+    return /^\s*\)\s*(?::.*)?\{\s*$/.test(m[j] || "");
   }, inClass = (i) => {
     for (let k = found.length - 1; k >= 0; k--) {
       let s = found[k];
@@ -2492,19 +2502,19 @@ function symbols(text, p) {
     if (line.trim())
       for (let [rx, kind, also] of RULES[fam]) {
         let hit = rx.exec(line);
-        if (!hit || NOT.test(hit[2]) || also && !also.test(line)) continue;
+        if (!hit || NOT.test(hit[2]) || also && !also.test(line) && !opensLater(i)) continue;
         let home = inClass(i), holds = home?.kind === "value" && home.end - home.start > 6 && fam === "js";
         if (home && home.kind !== "class" && !(holds && kind === "method") && (kind !== "function" || home.end - home.start < 120) || kind === "method" && home?.kind !== "class" && !holds || kind === "value" && (home || hit[1].length && fam === "js")) break;
         let stop = end(i);
         if (!home && hit[1].length && fam === "js" && stop - i < 4) break;
-        let sig = m.slice(i, Math.min(stop + 1, i + 40)).join(" ").replace(/\s+/g, " "), name = hit[2];
+        let sig = kind === "function" || kind === "method" ? m.slice(i, Math.min(stop + 1, i + 240)).join(" ").replace(/\s+/g, " ") : "", name = hit[2];
         found.push({
           id: home ? `${home.name}.${name}` : name,
           name,
           kind: kind === "method" ? "function" : kind,
           start: i + 1,
           end: stop + 1,
-          sig: kind === "function" || kind === "method" ? params(sig, name) : "",
+          sig: sig && params(sig, name),
           in: home?.kind === "class" || kind === "method" && holds ? home.name : fam === "go" && /^\s*func\s*\(/.test(line) ? "method" : ""
         });
         break;
@@ -2520,17 +2530,25 @@ function symbols(text, p) {
 function params(sig, name) {
   let at = sig.indexOf(name), i = sig.indexOf("(", at), arrow = /=\s*(?:async\s+)?([\w$]+)\s*=>/.exec(sig.slice(at));
   if (arrow && (i < 0 || at + arrow.index < i)) return arrow[1];
-  if (i < 0) return "";
+  if (/^[\w$]+\s*(?::[^=]+)?=\s*(?!(?:async|function)\b)(?:await\s+)?[\w$.]+\s*(?:<[^(]*>)?\(/.test(
+    sig.slice(at)
+  ) || i < 0) return "";
   let depth = 0, from = i + 1;
   for (; i < sig.length; i++)
-    if ("([{<".includes(sig[i]) && !(sig[i] === "<" && sig[i + 1] === "=") ? depth++ : ")]}>".includes(sig[i]) && sig[i - 1] !== "=" && depth--, !depth) return sig.slice(from, i).trim();
+    if ("([{<".includes(sig[i]) && !(sig[i] === "<" && sig[i + 1] === "=") ? depth++ : ")]}>".includes(sig[i]) && !/[=-]/.test(sig[i] === ">" ? sig[i - 1] : "") && depth--, !depth) return sig.slice(from, i).trim();
   return "";
 }
-function paramNames(sig) {
-  let out = [], depth = 0, cur = "";
+function paramNames(sig, p = "") {
+  let kindFirst = /\.(?:java|cs|php|dart|c|cc|cpp|cxx|h|hpp|m|mm|groovy)$/i.test(p), out = [], depth = 0, cur = "", before = "";
   for (let c of `${sig},`)
-    if ("([{<".includes(c) && depth++, ")]}>".includes(c) && depth--, c === "," && depth === 0) {
-      let t = cur.replace(/=(?!>).*$/s, "").replace(/^\s*(?:\.\.\.|this\b.*|mut\s+)/, "").trim(), name = t.startsWith("{") || t.startsWith("[") ? t.replace(/:\s*[\w<>[\]| ]+$/, "") : /[\w$]+/.exec(t)?.[0];
+    if ("([{<".includes(c) && depth++, ")]}>".includes(c) && !(c === ">" && /[=-]/.test(before)) && depth--, before = c, c === "," && depth === 0) {
+      let t = cur.replace(/=(?!>).*$/s, "").replace(/^\s*(?:\.\.\.|this\b.*|mut\s+)/, "").replace(
+        /^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|readonly|override)\s+(?=[\w$[{]))+/,
+        ""
+      ).replace(
+        /\.(?:kts?|scala|swift)$/.test(p) ? /^\s*(?:(?:vararg|val|var|_)\s+(?=\w))+/ : /^$/,
+        ""
+      ).trim(), name = t.startsWith("{") || t.startsWith("[") ? t.replace(/:\s*[\w<>[\]| ]+$/, "") : kindFirst ? /([\w$]+)\s*(?:\[[^\]]*\]\s*)*$/.exec(t)?.[1] : /[\w$]+/.exec(t)?.[0];
       name && !/^(self|cls)$/.test(name) && out.push(name), cur = "";
     } else cur += c;
   return out;
@@ -2538,7 +2556,11 @@ function paramNames(sig) {
 
 // plugin/src/change.mjs
 var TEST = /(^|\/)(__tests__|tests?|test-d|testutils?|specs?|e2e|cypress|__mocks__|fixtures?|testdata)\/|[._-](test|spec|e2e|stories)\.[a-z]+$|(^|\/)tests?\.[a-z]+$|(^|\/)scripts\/(?:smoke|test|check|bench)[-_.]|(^|\/)(test_[^/]*|conftest)\.py$|_test\.(go|py|rb|exs)$/i, DOCS = /\.(md|mdx|rst|txt|adoc)$|(^|\/)(docs?|LICENSE|CHANGELOG|AUTHORS)(\/|$)/i, LOCK = /(^|\/)([\w.-]*-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|go\.sum|Podfile\.lock)$/, MADE = /(^|\/)(dist|build|out|vendor|third_party|generated|__generated__|\.next)\/|\.(min|bundle|generated)\.[a-z]+$|\.(map|snap)$|_pb2?\.\w+$/, STYLE = /\.(css|scss|sass|less)$/, DATA = /\.(json|ya?ml|toml|ini|cfg|csv|xml|lock|env\.example|svg)$/i, kindOf = (p) => LOCK.test(p) || MADE.test(p) ? "made" : TEST.test(p) ? "test" : DOCS.test(p) ? "docs" : STYLE.test(p) ? "style" : family(p) || /\.(html?|sql|sh|prisma|graphql)$/.test(p) ? "code" : DATA.test(p) || /(^|\/)(Dockerfile|Makefile|Procfile)$/.test(p) ? "config" : "other", baseName = (p) => p.split("/").pop(), say = (s) => String(s).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase().trim(), short = (s, n = 64) => s.length > n ? `${s.slice(0, n - 1).trimEnd()}\u2026` : s, code = (s, n = 64) => `\`${short(String(s).trim().replace(/`/g, "'"), n)}\``, plural = (n, w) => `${n} ${n === 1 || w.endsWith("s") ? w : `${w}s`}`, SECRET = /\bsk-(?:ant-|proj-|live-)?[A-Za-z0-9_-]{20,}|\b(?:sk|rk|pk)_live_[A-Za-z0-9]{16,}|\bgh[posur]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{40,}|\bxox[abpr]-[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[\w-]{35}\b|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|\bglpat-[\w-]{20,}|\bwhsec_[\w+/=]{20,}|\bSG\.[\w-]{16,}\.[\w-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY/, SECRETISH = /\b(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key|credential)s?\b["']?\s*[:=]\s*["'`][^"'`\s${]{12,}["'`]/i, holdsSecret = (s) => SECRET.test(s) || SECRETISH.test(s) && !/example|placeholder|your[_-]|xxxx|test|dummy|changeme|<|process\.env/i.test(s), hide = (s) => holdsSecret(s) ? s.replace(/(["'`])[^"'`]{8,}\1/g, "$1\u2022\u2022\u2022\u2022\u2022\u2022$1").replace(SECRET, "\u2022\u2022\u2022\u2022\u2022\u2022") : s, LIT = /(["'`])((?:\\.|(?!\1).)*)\1|(?<![\w$.])-?\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?\b|\b(?:true|false|True|False)\b/g, literals = (s) => [...s.matchAll(LIT)].map((m) => ({ v: m[0], at: m.index, text: m[2] })), bones = (s) => s.replace(LIT, "\xA7").replace(/\s+/g, "").replace(/[;,]$/, ""), nameBefore = (s, at) => {
-  let b = s.slice(0, at), m = /([\w$.]+)\s*(?:\?\?|\|\|)?\s*(?:===?|!==?|[<>]=?|[:=]|\+=|-=)\s*(?:[\w$.]+\s*\*\s*)?["'(]?$/.exec(
+  let b = s.slice(0, at), typed = /(?:^\s*|[(,]\s*|\b(?:const|let|var|val|mut|static|readonly|private|public|protected|export)\s+)([\w$]+)[?!]?\s*:\s*(?:[^=(),:[\]<>{}]|\[[^\]]*\]|<[^<>]*>)+=\s*["'-]?$/.exec(
+    b
+  )?.[1];
+  if (typed && !/^(?:default|else|try|finally|case)$/.test(typed)) return typed;
+  let m = /([\w$.]+)\s*(?:\?\?|\|\|)?\s*(?:===?|!==?|[<>]=?|[:=]|\+=|-=)\s*(?:[\w$.]+\s*\*\s*)?["'(]?$/.exec(
     b
   ) || /([\w$]+)\(\s*$/.exec(b) || /([\w$.]+)[^\w$]*$/.exec(b);
   return m ? m[1].split(".").pop() : "";
@@ -2678,20 +2700,32 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
 `), isReq = (lines, s) => s.kind === "value" && /require\(|import\(/.test(lines[s.start - 1]), goneThings = [];
   for (let s of B) {
     let o = Am.get(s.id);
-    o ? same(bodyOf(mA, o), bodyOf(mB, s)) || pieces.push({
-      what: "changed",
-      s,
-      o,
-      p,
-      lines: Math.max(s.end - s.start, o.end - o.start) + 1
-    }) : isReq(mB, s) || pieces.push({ what: "new", s, p, lines: s.end - s.start + 1 });
+    if (o)
+      same(bodyOf(mA, o), bodyOf(mB, s)) || pieces.push({
+        what: "changed",
+        s,
+        o,
+        p,
+        lines: Math.max(s.end - s.start, o.end - o.start) + 1
+      });
+    else {
+      let form = /\.exs?$/.test(p) && Am.has(s.id.replace(/#\d+$/, ""));
+      isReq(mB, s) || pieces.push({ what: "new", s, p, form, lines: s.end - s.start + 1 });
+    }
   }
   for (let o of A) !Bm.has(o.id) && !isReq(mA, o) && goneThings.push(o);
   for (let o of goneThings) {
     let body = bodyOf(mA, o).split(o.name).join(""), twin = pieces.find(
       (x) => x.what === "new" && !x.renamed && x.s.kind === o.kind && alike(body, bodyOf(mB, x.s).split(x.s.name).join("")) > 0.75
     );
-    twin && twin.s.name === o.name ? (twin.what = "changed", twin.o = o, twin.renamed = twin.moved = !0) : twin ? (twin.what = "renamed", twin.o = o, twin.renamed = !0) : pieces.push({ what: "gone", s: o, o, p, lines: o.end - o.start + 1 });
+    twin && twin.s.name === o.name ? (twin.what = "changed", twin.o = o, twin.renamed = twin.moved = !0) : twin ? (twin.what = "renamed", twin.o = o, twin.renamed = !0) : pieces.push({
+      what: "gone",
+      s: o,
+      o,
+      p,
+      home: !o.in || B.some((x) => x.name === o.in),
+      lines: o.end - o.start + 1
+    });
   }
   let inner = new Set(
     pieces.filter((x) => x.s.in).map((x) => `${x.what === "gone" ? "a" : "b"}${x.s.in}`)
@@ -2702,16 +2736,18 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
   );
   for (let x of shown)
     if (x.what === "changed" && x.s.kind === "function") {
-      let [a, b] = [paramNames(x.o.sig), paramNames(x.s.sig)], more = b.filter((n) => !a.includes(n)), less = a.filter((n) => !b.includes(n));
-      if ((more.length || less.length) && a.join() !== b.join()) {
+      let [a, b] = [paramNames(x.o.sig, p), paramNames(x.s.sig, p)], more = b.filter((n) => !a.includes(n)), less = a.filter((n) => !b.includes(n)), bareName = (n) => n.replace(/^_+/, ""), only = a.length === b.length && (/\.exs?$/.test(p) || a.every((n, i) => bareName(n) === bareName(b[i])));
+      if ((more.length || less.length) && a.join() !== b.join() && !only) {
         x.takes = {
           was: a,
           now: b,
           more,
           less,
-          needs: b.length > a.length && !/=|\?/.test(lastParam(x.s.sig))
+          // (two of one name: a call may mean the other one)
+          needs: owed(x.s.sig) > owed(x.o.sig) && !B.some((o) => o !== x.s && o.kind === "function" && o.name === x.s.name),
+          owed: owed(x.s.sig)
         };
-        let t = more.length && less.length ? `${code(x.s.name)} takes different things now` : more.length ? `${code(x.s.name)} now takes ${more.slice(0, 3).map((n) => code(n, 40)).join(", ")}` : `${code(x.s.name)} no longer takes ${less.slice(0, 3).map((n) => code(n, 40)).join(", ")}`;
+        let called = code(goesBy(x.s)), t = more.length && less.length ? `${called} takes different things now` : more.length ? `${called} now takes ${more.slice(0, 3).map((n) => code(n, 40)).join(", ")}` : `${called} no longer takes ${less.slice(0, 3).map((n) => code(n, 40)).join(", ")}`;
         add({
           kind: "takes",
           weight: isTest ? 12 : 46,
@@ -2746,12 +2782,14 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
       used.add(b), a.paired = b.paired = !0;
       let [x, y] = isTest && diff2.find(([v]) => v.text == null) || diff2[0], home = inB(b.b);
       if (x.text != null && /\w+:"/.test(x.text)) continue;
-      let wordy = x.text != null && /[A-Za-z]{2,}\s|^[A-Z]/.test(x.text || y.text || ""), seen = JSX_TEXT.test(b.s) || UI_ATTR.test(b.s);
+      let wordy = x.text != null && /[A-Za-z]{2,}\s|^[A-Z]/.test(x.text || y.text || "") && !(/^[A-Z][A-Z0-9_]*$/.test(x.text) && /^[A-Z][A-Z0-9_]*$/.test(y.text || "")), env2 = [...b.s.slice(0, y.at).matchAll(ENVS)].filter(
+        (m) => /^["'\])!]*\s*(?:,|\?\?|\|\||or\b)\s*$/.test(b.s.slice(m.index + m[0].length, y.at))
+      ).map((m) => m[1]).find((n) => a.s.includes(n)), seen = JSX_TEXT.test(b.s) || UI_ATTR.test(b.s);
       if (x.text != null && (wordy || seen) && !isTest) {
         (kind === "code" || seen) && add({
           kind: "words",
           weight: seen ? 40 : 28,
-          title: `Words changed: \u201C${short(x.text, 40)}\u201D is now \u201C${short(y.text, 40)}\u201D`,
+          title: `Words changed: ${wordsApart(x.text, y.text)}`,
           line: b.b,
           was: a.s,
           now: b.s,
@@ -2762,7 +2800,10 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
       }
       if (x.text != null && [x, y].some(
         (v) => /\\[dwsbDWS.]|\[\^?[^\]]{2,}\]|\(\?|[)\]][*+?]|\{\d+,?\d*\}/.test(v.text || "")
-      ) && kind === "code") {
+      ) && kind === "code" && // (brackets and stars are in many a text: it has to be used as a pattern)
+      /\b(?:re|regexp?|rx|pattern|match\w*|test|exec|search|sub|split|scan|replace\w*|valid\w*|compile|preg_\w+)\b|regex|pattern|\br["']/i.test(
+        `${bm[b.b - 2] || ""} ${b.s.slice(0, y.at)} ${b.s.slice(y.at + y.v.length)}`
+      )) {
         isTest || add({
           kind: "pattern",
           weight: 58,
@@ -2799,20 +2840,22 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
         continue;
       let made2 = /\b(?=\w*\d)[a-f0-9]{7,}\b|[?&]v=|^\d{4}-\d\d-\d\d|integrity|sha\d+-/i.test(
         `${x.text ?? ""} ${y.text ?? ""}`
-      ), named = nameBefore(b.s, y.at), nm = (/^(?:r|b|f|u|rb|br|fr)$/i.test(named) ? "" : named) || home?.name || "", css = kind === "style", asset = /^(?:href|src|srcset|poster)$/i.test(nm) || /\.(?:css|js|png|jpe?g|svg|webp|mp4|woff2?)(?:$|\?)/.test(y.text || ""), bump = /version|build|rev(?:ision)?$/i.test(nm), weight2 = made2 ? 6 : isTest ? 16 : css ? 12 : asset ? 18 : bump ? 26 : kind === "config" ? 38 : /limit|max|min|timeout|retr|ttl|expire|rate|price|cost|fee|tax|amount|size|count|threshold|delay|interval|days|hours|quota|port|model|temperature/i.test(
+      ), named = nameBefore(b.s, y.at), prefix = /^(?:r|b|f|u|rb|br|fr)$/i.test(named);
+      if (prefix && /f/i.test(named) && [x, y].some((v) => /\{/.test(v.text || ""))) continue;
+      let nm = (prefix ? "" : named) || (home?.kind === "value" ? home.name : ""), css = kind === "style", asset = /^(?:href|src|srcset|poster)$/i.test(nm) || /\.(?:css|js|png|jpe?g|svg|webp|mp4|woff2?)(?:$|\?)/.test(y.text || ""), bump = /version|build|rev(?:ision)?$/i.test(nm), weight2 = made2 ? 6 : isTest ? 16 : css ? 12 : asset ? 18 : bump ? 26 : kind === "config" ? 38 : /limit|max|min|timeout|retr|ttl|expire|rate|price|cost|fee|tax|amount|size|count|threshold|delay|interval|days|hours|quota|port|model|temperature/i.test(
         nm + (home?.name || "")
       ) ? 74 : 52;
       add({
         kind: "value",
-        more: home && home.name !== nm && kind === "code" ? `In ${code(home.name)}.` : "",
+        more: env2 && kind === "code" ? `That\u2019s what it is when nobody sets ${code(env2)}.` : home && home.name !== nm && kind === "code" ? `In ${code(/^(?:__init__|constructor)$/.test(home.name) && home.in ? home.in : home.name)}.` : "",
         weight: weight2,
         title: nm ? `${code(nm)} went from ${lit(x.v)} to ${lit(y.v)}` : `${lit(x.v)} became ${lit(y.v)}`,
         line: b.b,
-        name: nm,
+        name: nm || home?.name || "",
         was: a.s,
         now: b.s,
-        need: [nm].filter(Boolean),
-        words: [strip(y.v), ...wordsIn(nm)],
+        need: [nm || home?.name].filter(Boolean),
+        words: [strip(y.v), ...wordsIn(nm || home?.name || "")],
         num: strip(y.v)
       });
     }
@@ -2825,7 +2868,7 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
         !n || n === t || (a.paired = b.paired = !0, add({
           kind: "words",
           weight: 42,
-          title: `Words on the screen changed: \u201C${short(t, 40)}\u201D is now \u201C${short(n, 40)}\u201D`,
+          title: `Words on the screen changed: ${wordsApart(t, n)}`,
           line: b.b,
           was: a.s,
           now: b.s,
@@ -2875,54 +2918,156 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
           break;
         }
     }
+  if (kind === "code" && fam)
+    for (let h of f.hunks) {
+      let plus = h.rows.filter((r) => r.t === "+" && !r.paired && !swept.has(r) && realB(r));
+      for (let a of h.rows) {
+        if (a.t !== "-" || a.paired || swept.has(a) || !realA(a)) continue;
+        let b = plus.find((x) => !x.paired && lessAsked(a.s, x.s)), what2 = b && lessAsked(a.s, b.s), [i, j] = [h.rows.indexOf(a), h.rows.indexOf(b)], beside = h.rows.slice(Math.max(0, Math.min(i, j) - 2), Math.max(i, j) + 3);
+        if (!what2 || beside.some((x) => x !== a && x !== b && x.t !== " " && x.s.trim()) || !(what2.match(/[A-Za-z_$][\w$]*/g) || []).some(
+          (n) => !/^(?:not|self|this|is|in|None|null|true|false|True|False|undefined)$/.test(n) && new RegExp(`(?<![\\w$])${n.replace(/\$/g, "\\$")}(?![\\w$])`).test(mB.join(`
+`))
+        ))
+          continue;
+        a.paired = b.paired = !0, b.checked = !0;
+        let home = inB(b.b);
+        add({
+          kind: "check-gone",
+          weight: 70,
+          title: `${code(home?.name || baseName(p))} asks one thing less`,
+          more: `It no longer needs ${code(what2, 70)}.`,
+          line: b.b,
+          name: home?.name,
+          was: a.s,
+          now: b.s,
+          need: [home?.name].filter(Boolean),
+          words: ["condition", "requirement", ...wordsIn(what2)]
+        });
+      }
+    }
   let near = (rows, r, key) => (/\{\s*$|:\s*$|\)\s*$/.test(r.s) ? rows.filter((x) => x[key] >= r[key] && x[key] - r[key] <= 2) : [r]).map((x) => x.s).join(`
 `);
   if (kind === "code") {
+    let goesOn = (body, after, here, line = 0) => {
+      if (/^\s*\}?\s*(?:else|elif)\b/.test(after)) return !1;
+      let sets = body.map((l) => /^([\w$.]+)\s*:?=(?!=)/.exec(l)?.[1]).filter(Boolean), own2 = fresh.filter((x) => x.b !== line && inB(x.b)?.id === here.id);
+      if (own2.some(
+        (x) => CHECK.test(x.s) && sets.some(
+          (n) => new RegExp(`(?<![\\w$.])${n.replace(/[$.]/g, "\\$&")}(?![\\w$])`).test(x.s)
+        )
+      ) || own2.some((x) => TURNS_AWAY.test(x.s)))
+        return !1;
+      let carries = body.every(
+        (l) => /^(?:pass|;|[)}\]]+[;,]?)$/.test(l) || /^(?:console\.\w+|(?:self\.|this\.)?_?(?:log|logger|logging|slog|warnings)\.(?!fatal|panic)\w+)\(.*\)?;?$/i.test(
+          l
+        ) || /^[\w$.[\]]+\s*:?=(?!=)/.test(l) && !/[\w$]\s*\(/.test(
+          l.replace(/\b(?:Math\.\w+|Number|String|int|float|str|max|min)\s*\(/g, "(")
+        )
+      ), notes = body.some(
+        (l) => /^[\w$.]*(?:err|msg|message|fail|valid|ok|problem|reason|status|code|result|bad|abort|stop)\w*\s*:?=/i.test(
+          l
+        )
+      );
+      return carries && !notes;
+    }, asksOnly = (r) => {
+      let at = r.s.search(
+        /\b(?:throw|raise)\b|\breturn\b.*\b(?:err|fmt\.Errorf\(|errors\.New\()/
+      );
+      return at < 0 ? "" : r.s.slice(0, at).replace(/\{\s*$/, "").trim();
+    }, softened = (r, twin, here) => {
+      let ask2 = asksOnly(r);
+      if (!here) return null;
+      let now2 = (cB[twin.b - 1] || "").trim();
+      if (!ask2 || !now2.startsWith(ask2)) return null;
+      let rest = now2.slice(ask2.length).trim(), into = (l) => /^\s*/.exec(l)[0].length, deep = into(bm[twin.b - 1]), open = /^\{?$/.test(rest), body = open ? [] : [rest.replace(/^\{\s*|\s*\}$/g, "")], i = twin.b;
+      for (; i < here.end && (!bm[i].trim() || into(bm[i]) > deep); i++)
+        open && cB[i]?.trim() && body.push(cB[i].trim());
+      return !body.length || !goesOn(body, bm[i] || "", here, twin.b) ? null : { now: body[0] };
+    };
     for (let r of lost) {
       if (r.paired || !realA(r)) continue;
       let about2 = near(gone, r, "a"), guard = GUARD_WORD.test(r.s), firm = TURNS_AWAY.test(about2);
       if (!CHECK.test(r.s) || !(REFUSES.test(about2) || guard)) continue;
-      let twin = fresh.find((x) => CHECK.test(x.s) && !x.checked && alike(x.s, r.s) > 0.5), home = inA(r.a);
-      home && !Bm.has(home.id) && !pieces.some((x) => x.what === "renamed" && x.o === home) || (twin ? (twin.checked = !0, twin.s.trim() !== r.s.trim() && add({
-        kind: "check",
-        weight: guard ? 76 : firm ? 58 : 36,
-        title: `A check changed in ${code(home?.name || baseName(p))}`,
-        more: "It decides when this stops early.",
-        line: twin.b,
-        name: home?.name,
-        was: r.s,
-        now: twin.s,
-        need: [home?.name].filter(Boolean),
-        words: wordsIn(r.s)
-      })) : survives(gone, r, now, fresh) || movedTo(r.s, checks) || asks(
-        r.s,
-        fresh.filter(
-          (x) => !home || !Bm.get(home.id) || x.b >= Bm.get(home.id).start && x.b <= Bm.get(home.id).end
-        ).map((x) => cB[x.b - 1]).join(`
+      let ask2 = asksOnly(r), twin = ask2 && fresh.find((x) => !x.checked && x.s.trim().startsWith(ask2)) || fresh.find((x) => CHECK.test(x.s) && !x.checked && alike(x.s, r.s) > 0.5), home = inA(r.a);
+      if (!(home && !Bm.has(home.id) && !pieces.some((x) => x.what === "renamed" && x.o === home)))
+        if (twin) {
+          twin.checked = !0;
+          let soft = !isTest && home && softened(r, twin, Bm.get(home.id));
+          soft ? add(lets(home, condition(r.s), twin.b, r.s, soft.now)) : twin.s.trim() !== r.s.trim() && add({
+            kind: "check",
+            weight: guard ? 76 : firm ? 58 : 36,
+            title: `A check changed in ${code(home?.name || baseName(p))}`,
+            more: "It decides when this stops early.",
+            line: twin.b,
+            name: home?.name,
+            was: r.s,
+            now: twin.s,
+            need: [home?.name].filter(Boolean),
+            words: wordsIn(r.s)
+          });
+        } else survives(gone, r, now, fresh) || movedTo(r.s, checks) || asks(
+          r.s,
+          fresh.filter(
+            (x) => !home || !Bm.get(home.id) || x.b >= Bm.get(home.id).start && x.b <= Bm.get(home.id).end
+          ).map((x) => cB[x.b - 1]).join(`
 `)
-      ) ? add({
-        kind: "check",
-        weight: guard ? 50 : 34,
-        title: `A check was rewritten${home ? ` in ${code(home.name)}` : ""}`,
-        more: `It\u2019s about ${code(condition(r.s), 70)}.`,
-        line: Bm.get(home?.id)?.start || r.a,
-        side: Bm.get(home?.id) ? "now" : "was",
-        name: home?.name,
-        was: r.s,
-        need: [home?.name].filter(Boolean),
-        words: wordsIn(condition(r.s))
-      }) : add({
-        kind: "check-gone",
-        weight: guard ? 92 : firm ? 74 : 48,
-        title: `A check is gone from ${code(home?.name || baseName(p))}`,
-        more: `It used to stop when ${code(condition(r.s), 70)}.`,
-        line: r.a,
-        side: "was",
-        name: home?.name,
-        was: r.s,
-        need: [home?.name].filter(Boolean),
-        words: ["remove", "removed", "check", "drop", "dropped", ...wordsIn(condition(r.s))]
-      }));
+        ) ? add({
+          kind: "check",
+          weight: guard ? 50 : 34,
+          title: `A check was rewritten${home ? ` in ${code(home.name)}` : ""}`,
+          more: `It\u2019s about ${code(condition(r.s), 70)}.`,
+          line: Bm.get(home?.id)?.start || r.a,
+          side: Bm.get(home?.id) ? "now" : "was",
+          name: home?.name,
+          was: r.s,
+          need: [home?.name].filter(Boolean),
+          words: wordsIn(condition(r.s))
+        }) : add({
+          kind: "check-gone",
+          weight: guard ? 92 : firm ? 74 : 48,
+          title: `A check is gone from ${code(home?.name || baseName(p))}`,
+          more: `It used to stop ${stopsAt(r.s)} ${code(condition(r.s), 70)}.`,
+          line: r.a,
+          side: "was",
+          name: home?.name,
+          was: r.s,
+          need: [home?.name].filter(Boolean),
+          words: ["remove", "removed", "check", "drop", "dropped", ...wordsIn(condition(r.s))]
+        });
+    }
+    let nowAt = (n) => {
+      let d = 0;
+      for (let h of f.hunks)
+        for (let r of h.rows)
+          (r.t === "-" ? r.a < n : r.t === "+" && r.b <= n + d) && (d += r.t === "-" ? -1 : 1);
+      return n + d;
+    };
+    for (let r of lost) {
+      if (r.paired || isTest || !realA(r) || !/^\s*(?:throw|raise)\b|^\s*return\b.*\b(?:err|fmt\.Errorf\(|errors\.New\()/.test(r.s))
+        continue;
+      let home = inA(r.a), here = home && Bm.get(home.id);
+      if (!here) continue;
+      let into = (l) => /^\s*/.exec(l)[0].length, ask2 = r.a - 2;
+      for (; ask2 >= home.start - 1 && r.a - ask2 < 14 && (!am[ask2].trim() || into(am[ask2]) >= into(r.s)); )
+        ask2--;
+      let opens = ask2;
+      if (/^\s*\)/.test(am[ask2] || ""))
+        for (ask2--; ask2 >= home.start - 1 && (!am[ask2].trim() || into(am[ask2]) > into(am[opens])); ask2--) ;
+      if (ask2 < home.start - 1 || r.a - ask2 >= 14 || !CHECK.test(mA[ask2])) continue;
+      let deep = into(am[ask2]), asked = am.slice(ask2, opens + 1), at = nowAt(ask2 + 1) - 1;
+      if (asked.some((l, i) => bm[at + i] !== l)) continue;
+      let body = [], after = "";
+      for (let i = at + asked.length; i < here.end; i++) {
+        if (bm[i].trim() && into(bm[i]) <= deep) {
+          after = bm[i];
+          break;
+        }
+        cB[i]?.trim() && body.push(cB[i].trim());
+      }
+      if (!goesOn(body, after, here)) continue;
+      r.paired = !0;
+      let asks2 = condition(asked.map((l) => l.trim()).join(" "));
+      add(lets(home, asks2, at + 1, r.s, body.find((l) => /\w/.test(l)) || ""));
     }
     for (let r of lost) {
       if (r.paired || isTest || !/^\s*(?:throw\s+[\w$]+|raise(?:\s+\w+)?)\s*;?\s*$/.test(r.s) || !realA(r))
@@ -2964,18 +3109,33 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
         });
         continue;
       }
-      let home = inB(r.b);
-      if (!r.checked && !isTest && CHECK.test(s) && REFUSES.test(near(come, r, "b")) && home && Am.has(home.id) && add({
+      let home = inB(r.b), twin = null;
+      if (!r.checked && !isTest && CHECK.test(s) && REFUSES.test(near(come, r, "b")) && home && Am.has(home.id) && !(twin = lost.find(
+        (x) => !x.paired && !x.asked && CHECK.test(x.s) && inA(x.a)?.id === home.id && alike(x.s, s) > 0.5
+      )) && add({
         kind: "check-new",
         weight: GUARD_WORD.test(s) ? 50 : 36,
         title: `${code(home.name)} now checks something first`,
-        more: `It stops when ${code(condition(s), 70)}.`,
+        more: `It stops ${stopsAt(s)} ${code(condition(s), 70)}.`,
+        when: condition(s),
+        at: stopsAt(s),
         line: r.b,
         name: home.name,
         now: s,
         need: [home.name],
         words: wordsIn(condition(s))
-      }), UNFINISHED.test(s) && !isTest && add({
+      }), twin && (twin.asked = !0, add({
+        kind: "check",
+        weight: 36,
+        title: `A check changed in ${code(home.name)}`,
+        more: `It asks ${code(condition(s), 70)} now.`,
+        line: r.b,
+        name: home.name,
+        was: twin.s,
+        now: s,
+        need: [home.name],
+        words: wordsIn(condition(s))
+      })), UNFINISHED.test(s) && !isTest && add({
         kind: "unfinished",
         weight: HALF.test(s) ? 70 : 44,
         title: HALF.test(s) ? "Something is left unfinished" : "A note for later",
@@ -3137,23 +3297,62 @@ function readFile(f, was, now, swept = /* @__PURE__ */ new Set(), checks = []) {
     for (let x of facts) x.kind !== "secret" && (x.weight = Math.min(x.weight, 34));
   return { facts, pieces: shown };
 }
-var lastParam = (sig) => paramsRaw(sig).at(-1) || "", paramsRaw = (sig) => {
+var owed = (sig) => paramsRaw(sig.replace(/=>/g, "  ")).filter((x, i) => {
+  let t = x;
+  for (let was = ""; was !== t; )
+    was = t, t = t.replace(/\([^()]*\)|\[[^[\]]*\]|\{[^{}]*\}|<[^<>]*>/g, "()");
+  return !/=|\.\.\.|^\s*[\w$]+\s*\?|^\s*[*/]/.test(t) && !(i === 0 && /^\s*(?:self|cls|this)\b/.test(t));
+}).length, lets = (home, asks2, line, was, now) => ({
+  kind: "check-soft",
+  weight: 74,
+  title: `A check no longer stops anything in ${code(goesBy(home))}`,
+  more: `It still asks about ${code(asks2, 70)}, but then carries on.`,
+  line,
+  name: home.name,
+  was,
+  now,
+  need: [home.name],
+  words: ["error", "throw", "raise", "fallback", "instead", "warn", ...wordsIn(asks2)]
+}), goesBy = (s) => /^(?:__init__|constructor|initialize)$/.test(s.name) && s.in ? s.in : s.name, paramsRaw = (sig) => {
   let out = [], d = 0, c = "";
   for (let x of `${sig},`)
-    "([{<".includes(x) && d++, ")]}>".includes(x) && d--, x === "," && !d ? (c.trim() && out.push(c), c = "") : c += x;
+    "([{<".includes(x) && d++, ")]}>".includes(x) && !(x === ">" && /[=-]$/.test(c)) && d--, x === "," && !d ? (c.trim() && out.push(c), c = "") : c += x;
   return out;
-}, strip = (v) => String(v).replace(/^["'`]|["'`]$/g, ""), lit = (v) => /^["'`]/.test(v) ? `\u201C${short(strip(v), 36)}\u201D` : v.replace(/_/g, ""), condition = (s) => {
+}, strip = (v) => String(v).replace(/^["'`]|["'`]$/g, ""), lit = (v) => /^["'`]/.test(v) ? `\u201C${short(strip(v), 36)}\u201D` : v.replace(/_/g, ""), wordsApart = (a, b) => {
+  let i = 0;
+  for (; i < a.length && a[i] === b[i]; ) i++;
+  let at = Math.max(a.length, b.length) > 40 && i > 14 ? a.lastIndexOf(" ", i - 1) + 1 : 0, from = (s) => `\u201C${at ? "\u2026" : ""}${short(s.slice(at), 40)}\u201D`;
+  return `${from(a)} is now ${from(b)}`;
+}, stopsAt = (s) => /^\s*(?:unless|guard|assert\w*|require|invariant|ensure)\b/.test(s) ? "unless" : "when", firstOf = (s) => {
+  let d = 0, q = "";
+  for (let i = 0; i < s.length; i++) {
+    let c = s[i];
+    if (q)
+      c === "\\" ? i++ : c === q && (q = "");
+    else if (/["'`]/.test(c)) q = c;
+    else if ("([{".includes(c)) d++;
+    else if (")]}".includes(c)) d--;
+    else if (c === "," && !d) return s.slice(0, i);
+  }
+  return s;
+}, condition = (s) => {
+  let whole = /^\s*(assert\w*\.\w+\(.*\));?\s*$/.exec(s);
+  if (whole) return whole[1];
   let t = s.trim().replace(
     /^\}?\s*(?:else\s+)?(?:if|elif|unless|when|guard|assert\w*|require|invariant|ensure)\s*/,
     ""
-  );
+  ), claims = stopsAt(s) === "unless";
   if (t.startsWith("(")) {
     let d = 0;
-    for (let i = 0; i < t.length; i++)
-      if (t[i] === "(" && d++, t[i] === ")" && !--d) return t.slice(1, i);
-    return `${t.slice(1).trim()} \u2026`;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === "(" && d++, t[i] === ")" && !--d) {
+        if (/^\s*(?:and|or|&&|\|\||[=!<>]=?|[-+*/%]|is|in|not)(?![\w])/.test(t.slice(i + 1))) break;
+        return claims ? firstOf(t.slice(1, i)) : t.slice(1, i);
+      }
+      if (i === t.length - 1) return `${t.slice(1).trim()} \u2026`;
+    }
   }
-  return /\($/.test(t) ? `${t}\u2026)` : t.replace(/:\s*(?:return.*|raise.*)?$/, "").replace(/\s*\{.*$/, "").replace(/\s+else.*$/, "");
+  return /\($/.test(t) ? `${t}\u2026)` : (claims ? firstOf(t) : t).replace(/:\s*(?:return.*|raise.*)?$/, "").replace(/(?<!(?:\b(?:in|is|and|or|not)|[=<>(,&|])\s*)\s*\{.*$/, "").replace(/\s+else.*$/, "");
 };
 function sweeps(files) {
   let found = /* @__PURE__ */ new Map(), words = (s) => s.match(/[\w$]+|\s+|[^\w\s$]/g) || [];
@@ -3194,6 +3393,28 @@ var SIGN = /^(?:[<>]=?|[=!]==?|&&|\|\||\?\?|!|await|and|or|not|\+|-|\*|\/|%)$/, 
   "or and": "It needs both now, where one was enough.",
   "|| ??": "Zero and empty text are kept now.",
   "?? ||": "Zero and empty text now count as missing."
+};
+function lessAsked(a, b) {
+  let [x, y] = [a.trim(), b.trim()];
+  if (x.length <= y.length || x.length > 300 || /\|\||\bor\b|</.test(x)) return "";
+  let i = 0;
+  for (; i < y.length && x[i] === y[i]; ) i++;
+  let j = 0;
+  for (; j < y.length - i && x[x.length - 1 - j] === y[y.length - 1 - j]; ) j++;
+  if (i + j < y.length) return "";
+  for (let k = i; k >= 0 && k >= i - 6; k--) {
+    let cut2 = x.slice(k, k + x.length - y.length);
+    if (x.slice(0, k) + x.slice(k + cut2.length) !== y) continue;
+    let m = /^\s*(?:&&|and\b)\s*(\S.*?)\s*$/.exec(cut2) || /^\s*(\S.*?)\s*(?:&&|\band)\s*$/.exec(cut2);
+    if (m && !/&&|\band\b/.test(m[1]) && level(m[1])) return m[1];
+  }
+  return "";
+}
+var level = (s) => {
+  let d = 0;
+  for (let c of s)
+    if ("([{".includes(c) && d++, ")]}".includes(c) && --d < 0) return !1;
+  return !d && (s.match(/["'`]/g) || []).length % 2 === 0;
 };
 function signs(a, b) {
   let words = (s) => s.trim().match(/(["'`])(?:\\.|(?!\1).)*\1|[\w$]+|=>|[<>=!]=?=?|&&|\|\||\?\?|\?\.|[^\s\w]/g) || [], [x, y] = [words(a), words(b)];
@@ -3281,10 +3502,16 @@ var has = (S, name) => {
     return !0;
   let words = say(name).replace(/[^a-z0-9]+/g, " ").trim();
   return words.includes(" ") && S.plain.includes(` ${words} `);
+}, asCode = (S, name) => {
+  let n = String(name).toLowerCase();
+  return /^[a-z]+$/.test(String(name)) ? new RegExp(
+    `(?:[.:#/]|->)${n}(?![\\w-])|(?<![\\w-])${n}(?:\\(|\\.[a-z]{1,5}(?![\\w]))|\`[^\`\\n]*(?<![\\w-])${n}(?![\\w-])[^\`\\n]*\``
+  ).test(S.low) : has(S, name);
 }, hits = (S, words) => new Set(
   (words || []).map((w) => stem(String(w).toLowerCase())).filter((w) => w.length > 1 && !STOP.has(w) && S.stems.has(w))
 ).size, ABOUT = {
   "check-gone": /\b(?:remov|drop|delet|strip|skip|disabl|loosen|relax|bypass|gone|without|no longer|not? (?:check|need|requir)|instead of|replac|allow(?:s|ed)? (?:any|every|all)|anyone|everyone|turned off|took out|taken out|dead|unused|redundant|unreachable|unnecessary)/,
+  "check-soft": /\b(?:instead|no longer|without|stop(?:s|ped)? (?:throw|rais|fail|error|reject)|rather than|fall(?:s|ing)? back|fallback|default|clamp|coerc|treat|warn|log|toler|lenient|ignor|remov|drop|replac|not? (?:throw|rais|fail|error|reject))/,
   check: /\b(?:check|guard|condition|validat|verif|permission|require|reject|refus|throw|allow|only|now|must|when|if|instead|unless|error|40\d)/,
   sign: /\b(?:condition|comparison|boundary|inclusive|exclusive|at least|at most|or more|or fewer|up to|invert|flip|revers|logic|operator|check|===?|!==?|>=|<=|&&|\|\||instead|await|wait|background|async|when|if|undefined|null|only)/,
   swallow: /\b(?:error|exception|fail|catch|ignor|swallow|silent|best[- ]effort|log|fallback|fall back)/,
@@ -3292,11 +3519,11 @@ var has = (S, name) => {
   secret: /\b(?:secret|key|token|password|credential|hard-?cod)/,
   unfinished: /\b(?:todo|placeholder|stub|mock|unfinish|not implement|later|for now|follow[- ]up|left|remaining|next)/,
   pattern: /\b(?:regex|regexp|pattern|match|valid|accept|reject|allow|pars)/,
-  takes: /\b(?:argument|param|option|takes|accept|pass|signature|now|new|optional|require|add)/,
+  takes: /\b(?:argument|param|option|takes?\b|taking|needs?\b|accept|pass|signature|now|new|optional|require|add)/,
   gone: /\b(?:remov|drop|delet|gone|no longer|replac|moved|renam|dead|unused|inlin|merg|extract|split)/
 };
-function said(S, card2) {
-  let fact = card2.facts[0], file = has(S, baseName(card2.p)) || has(S, baseName(card2.p).replace(/\.[^.]+$/, "")), names = [card2.name, ...fact?.need || []].filter(
+function said(S, card2, beside = []) {
+  let fact = card2.facts[0], bareFile = baseName(card2.p).replace(/\.[^.]+$/, ""), inFile = (P) => has(P, baseName(card2.p)) || asCode(P, bareFile), file = inFile(S) && !S.parts.some((P) => inFile(P) && beside.some((n) => asCode(P, n))), names = [card2.name, ...fact?.need || []].filter(
     (n) => n && String(n).length > 2 && !/^(?:default|exports|constructor|__init__|main|index)$/.test(n)
   );
   if (fact && /^test-/.test(fact.kind))
@@ -3311,9 +3538,21 @@ function said(S, card2) {
     ).test(P.low.replace(/(\d)[,_](?=\d{3})/g, "$1")) || /^\d+000$/.test(num) && new RegExp(`(?<![\\w.])${num.slice(0, -3)}\\s*(?:s|k|sec)`).test(P.low);
     return S.parts.some((P) => says(P) && (names.some((n) => has(P, n)) || hits(P, fact.words) > 0)) || says(S) && names.some((n) => has(S, n));
   }
-  let kind = !fact || card2.weight < RISK && fact.weight < RISK ? "" : fact.kind;
-  if (!(card2.weight >= RISK))
-    return names.some((n) => has(S, n)) || file || S.parts.some(
+  let kind = !fact || card2.weight < RISK && fact.weight < RISK ? "" : fact.kind, risky = card2.weight >= RISK, near = [
+    ...fact?.words || [],
+    ...wordsIn(
+      `${card2.peek?.was || ""} ${card2.peek?.now || ""} ${fact?.was || ""} ${fact?.now || ""}`
+    )
+  ];
+  if (!risky)
+    return names.some(
+      (n) => asCode(S, n) || S.parts.some(
+        (P) => has(P, n) && hits(
+          P,
+          near.filter((w) => w !== n.toLowerCase())
+        ) > 0
+      )
+    ) || file || S.parts.some(
       (P) => hits(P, fact?.words) >= 2 || hits(P, say(card2.name || "").split(" ")) >= 2
     );
   let need = ABOUT[kind] || (card2.what === "gone" || card2.what === "renamed" || card2.status === "gone" ? ABOUT.gone : card2.what === "new" ? /./ : /\b(?:chang|updat|now|caller|call|argument|param|add|new|remov|renam|mov|rewr|refactor|split|extract)/), rare = [fact?.was, fact?.now].flatMap(rareNames).filter((n) => !names.includes(n)), own2 = [.../* @__PURE__ */ new Set([...fact?.words || [], ...say(card2.name || "").split(" ")])].filter(
@@ -3326,7 +3565,7 @@ function said(S, card2) {
     if (quoted.some((q) => bare(P.low).includes(q)) || kind === "check-gone" && TOOK.test(P.low) && hits(P, on) >= 1 || rare.some((n2) => has(P, n2)) || kind === "pattern" && hits(P, fact.words) >= 2)
       return !0;
     let named = names.some((n2) => has(P, n2)), n = hits(P, own2);
-    return named ? n >= 1 || kind === "check-gone" || !own2.length || !fact : n >= Math.max(2, Math.min(4, Math.ceil(own2.length * 0.6)));
+    return named ? n >= 1 || kind === "check-gone" || kind === "check-soft" || !own2.length || !fact : n >= Math.max(2, Math.min(4, Math.ceil(own2.length * 0.6)));
   });
 }
 var GENERIC = new Set(
@@ -3341,14 +3580,11 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
       let t = facts.files[i]?.p;
       t && (usedBy.has(t) || usedBy.set(t, []), usedBy.get(t).push(f.p));
     }
-  let touched = new Set(files.map((f) => f.p)), cache = /* @__PURE__ */ new Map(), bare = (p) => {
-    if (!cache.has(p)) {
-      let t = read2(p);
-      cache.set(p, t == null || t.length > 6e5 ? [] : mask(t, family(p) || "js").split(`
-`));
-    }
-    return cache.get(p);
-  }, follows = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|go)$/, places = (name, p, { call = !1, max = 40, gone = !1 } = {}) => {
+  let touched = new Set(files.map((f) => f.p)), once = (make) => {
+    let kept = /* @__PURE__ */ new Map();
+    return (p) => (kept.has(p) || kept.set(p, make(p)), kept.get(p));
+  }, text = once((p) => read2(p) || ""), flat = once((p) => text(p).length > 6e5 ? "" : mask(text(p), family(p) || "js")), bare = once((p) => flat(p) ? flat(p).split(`
+`) : []), follows = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|go)$/, places = (name, p, { call = !1, max = 40, gone = !1 } = {}) => {
     if (!/^[\w$]{3,}$/.test(name)) return [];
     let lang = byPath.get(p)?.lang, go2 = /\.go$/.test(p), pool = follows.test(p) && !go2 ? [.../* @__PURE__ */ new Set([p, ...usedBy.get(p) || []])] : (facts?.files || []).filter((f) => f.lang === lang && f.lang).map((f) => f.p).slice(0, 1500), rx = new RegExp(
       `(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])${call ? "\\s*(?:<[^>()]*>)?\\(" : ""}`
@@ -3356,21 +3592,20 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
       `(?:function\\*?|def|func|fn|class|const|let|var|type|interface)\\s+(?:\\([^)]*\\)\\s*)?${name.replace(/\$/g, "\\$")}(?![\\w$])`
     ), out = [], esc = name.replace(/\$/g, "\\$"), loose = follows.test(p) && !go2;
     for (let q of pool) {
-      if (kindOf(q) === "made") continue;
+      if (!text(q).includes(name) || kindOf(q) === "made") continue;
       let L = bare(q);
       if (loose) {
-        let text = L.join(`
-`);
+        let whole = flat(q);
         if (q !== p) {
-          let raw = read2(q) || "", named2 = new RegExp(
+          let raw = text(q), named2 = new RegExp(
             `(?:import|export)\\s[^;]*?\\{[^}]*(?<![\\w$])${esc}(?![\\w$])[^}]*\\}|(?:const|let|var)\\s*\\{[^}]*(?<![\\w$])${esc}(?![\\w$])[^}]*\\}\\s*=\\s*(?:await\\s+)?(?:require|import)\\b|import\\s+${esc}(?![\\w$])|from\\s+[\\w.]+\\s+import\\s+(?:\\([^)]*|[^\\n]*)(?<![\\w$])${esc}(?![\\w$])`
           ).test(raw), through = /import\s*\*\s*as|=\s*(?:await\s+)?(?:require|import)\(|^\s*import\s+\w|^\s*from\s+[\w.]+\s+import\b/m.test(
             raw
-          ) && new RegExp(`\\w\\.${esc}(?![\\w$])`).test(text);
+          ) && new RegExp(`\\w\\.${esc}(?![\\w$])`).test(whole);
           if (!named2 && !through || named2 && !fromHere(raw, name, p)) continue;
-        } else if (gone && (def.test(text) || new RegExp(`(?<![\\w$.])${esc}\\s*=(?![=>])`).test(text) || new RegExp(
+        } else if (gone && (def.test(whole) || new RegExp(`(?<![\\w$.])${esc}\\s*=(?![=>])`).test(whole) || new RegExp(
           `\\([^()]*(?<![\\w$.])${esc}(?![\\w$])[^()]*\\)\\s*(?:=>|\\{)|(?<![\\w$])${esc}\\s*=>|[{,]\\s*${esc}\\s*[,}][^;]*=|import[^;]*(?<![\\w$])${esc}(?![\\w$])`
-        ).test(text)))
+        ).test(whole)))
           continue;
       }
       for (let i = 0; i < L.length && out.length < max; i++)
@@ -3383,31 +3618,26 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
       `(?<![\\w-])${stemName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`
     );
     return (facts?.files || []).some(
-      (x) => x.p !== p && kindOf(x.p) !== "made" && kindOf(x.p) !== "docs" && rx.test(read2(x.p) || "")
+      (x) => x.p !== p && text(x.p).includes(stemName) && kindOf(x.p) !== "made" && kindOf(x.p) !== "docs" && rx.test(text(x.p))
     );
   }, fromHere = (raw, name, p) => {
-    let stemName = baseName(p).replace(/\.[^.]+$/, ""), up2 = p.split("/").at(-2) || "";
-    for (let x of raw.matchAll(
-      /(?:import|export)\s([^;]*?)\sfrom\s*["']([^"']+)["']|\{([^}]*)\}\s*=\s*(?:await\s+)?(?:require|import)\(\s*["']([^"']+)["']|from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n]*)/g
-    )) {
-      let [list2, spec] = x[1] != null ? [x[1], x[2]] : x[3] != null ? [x[3], x[4]] : [x[6], (x[5] || "").replace(/\./g, "/")];
+    let stemName = baseName(p).replace(/\.[^.]+$/, ""), up2 = p.split("/").at(-2) || "", rx = /\.py$/.test(p) ? /()()()()^[ \t]*from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n]*)/gm : /(?:import|export)\s([^;]*?)\sfrom\s*["']([^"']+)["']|\{([^}]*)\}\s*=\s*(?:await\s+)?(?:require|import)\(\s*["']([^"']+)["']/g;
+    for (let x of raw.matchAll(rx)) {
+      let [list2, spec] = x[5] != null ? [x[6], x[5].replace(/\./g, "/")] : x[1] != null ? [x[1], x[2]] : [x[3], x[4]];
       if (!new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`).test(list2 || ""))
         continue;
       let end = String(spec).split("/").pop().replace(/\.[a-z]+$/i, "");
       return end === stemName || /^(index|__init__|mod)$/.test(stemName) && (end === up2 || end === "" || end === "." || end === "..");
     }
     return !1;
-  }, sure = (s, p) => {
-    if (s.in || /#\d+$/.test(s.id) || s.name.length < 4 || !/\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|go)$/.test(p))
-      return !1;
+  }, speaks = (p) => /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i.test(p) ? "js" : /\.(\w+)$/.exec(p)?.[1] || "", elsewhere = (name, p) => {
     let def = new RegExp(
-      `(?:function\\*?|def|func|class|const|let|var|type|interface)\\s+(?:\\([^)]*\\)\\s*)?${s.name.replace(/\$/g, "\\$")}(?![\\w$])`
+      `(?:function\\*?|def|func|class|const|let|var|type|interface)\\s+(?:\\([^)]*\\)\\s*)?${name.replace(/\$/g, "\\$")}(?![\\w$])`
     );
-    return !(facts?.files || []).some(
-      (f) => f.lang && f.p !== p && kindOf(f.p) !== "made" && def.test(bare(f.p).join(`
-`))
+    return (facts?.files || []).some(
+      (f) => f.lang && f.p !== p && speaks(f.p) === speaks(p) && text(f.p).includes(name) && kindOf(f.p) !== "made" && def.test(flat(f.p))
     );
-  }, cards = [], quiet = { test: 0, docs: 0, style: 0, made: 0, other: 0, config: 0 }, swept = /* @__PURE__ */ new Set();
+  }, sure = (s, p) => s.in || /#\d+$/.test(s.id) || s.name.length < 4 || !/\.(?:[cm]?[jt]sx?|vue|svelte|astro|py|go)$/.test(p) ? !1 : !elsewhere(s.name, p), cards = [], quiet = { test: 0, docs: 0, style: 0, made: 0, other: 0, config: 0 }, swept = /* @__PURE__ */ new Set();
   for (let w of sweeps(files)) {
     for (let x of w.at) swept.add(x.a), swept.add(x.b);
     let first = w.at.find((x) => kindOf(x.p) === "code") || w.at[0], where = [...new Set(w.at.map((x) => x.p))];
@@ -3515,12 +3745,15 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
         (y) => y.side === "was" ? x.o && y.line >= x.o.start && y.line <= x.o.end : x.what !== "gone" && y.line >= x.s.start && y.line <= x.s.end
       );
       own2.forEach((y) => left.delete(y));
-      let { s, what: what2 } = x, callers = kind === "test" || s.kind === "value" ? [] : places(s.name, f.p, { call: s.kind === "function", gone: what2 === "gone" }).filter(
+      let { s, what: what2 } = x, called = goesBy(s);
+      if (what2 === "gone" && called !== s.name && !x.home && pieces.some((y) => y.what === "gone" && y.s.name === s.in))
+        continue;
+      let callers = kind === "test" || s.kind === "value" ? [] : places(s.name, f.p, { call: s.kind === "function", gone: what2 === "gone" }).filter(
         (q) => kindOf(q.p) !== "test"
       ), outside = [...new Set(callers.filter((q) => q.p !== f.p).map((q) => q.p))], weight2 = 0, title = "", more = "";
       if (what2 === "gone") {
         let still = kind === "test" || !sure(s, f.p) ? [] : callers;
-        title = `${code(s.name)} is gone`, weight2 = s.kind === "value" || s.kind === "type" ? 14 : 26, still.length && (weight2 = 88, more = `${plural(still.length, "place")} still use${still.length === 1 ? "s" : ""} it: ${still.slice(0, 2).map((q) => code(`${baseName(q.p)}:${q.line}`)).join(", ")}.`), own2.length = 0;
+        title = called === s.name || !x.home ? `${code(called)} is gone` : `${code(called)} has no ${code(s.name)} of its own now`, weight2 = s.kind === "value" || s.kind === "type" ? 14 : 26, still.length && (weight2 = 88, more = `${plural(still.length, "place")} still use${still.length === 1 ? "s" : ""} it: ${still.slice(0, 2).map((q) => code(`${baseName(q.p)}:${q.line}`)).join(", ")}.`), own2.length = 0;
       } else if (what2 === "renamed") {
         let still = kind === "test" || !sure(x.o, f.p) ? [] : places(x.o.name, f.p, { gone: !0 });
         title = `${code(x.o.name)} is now called ${code(s.name)}`, weight2 = 22, still.length && (weight2 = 86, more = `${plural(still.length, "place")} still use${still.length === 1 ? "s" : ""} the old name.`, x.behind = still);
@@ -3529,22 +3762,39 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
           now(f.p)?.split(`
 `)[s.start - 1] || ""
         )?.[1];
-        title = set ? `New: ${code(s.name)}, set to ${set.replace(/_/g, "")}` : `New: ${code(s.name)}`, weight2 = set && kind === "code" ? 22 : s.kind === "value" ? 12 : s.kind === "type" ? 10 : 24 + Math.min(10, x.lines / 8), s.kind === "function" && kind === "code" && !callers.length && !/^(default|handler|main|setup|render|GET|POST|PUT|PATCH|DELETE|loader|action|metadata|generate\w+)$/.test(
+        title = set ? `New: ${code(s.name)}, set to ${set.replace(/_/g, "")}` : x.form ? `${code(s.name)} handles one more case` : `New: ${code(s.name)}`, weight2 = set && kind === "code" ? 22 : s.kind === "value" ? 12 : s.kind === "type" ? 10 : 24 + Math.min(10, x.lines / 8), s.kind === "function" && kind === "code" && !callers.length && !/^(default|handler|main|setup|render|GET|POST|PUT|PATCH|DELETE|loader|action|metadata|generate\w+)$/.test(
           s.name
         ) && !s.in && follows.test(f.p) && !new RegExp("export|module\\.exports").test(now(f.p)?.split(`
 `)[s.start - 1] || "") && !places(s.name, f.p).length && (more = "Nothing calls it yet.");
       } else
-        title = `${code(s.name)} changed`, weight2 = s.kind === "value" ? 20 : s.kind === "type" ? 18 : 24 + Math.min(12, x.lines / 10);
+        title = `${code(called)} changed`, weight2 = s.kind === "value" ? 20 : s.kind === "type" ? 18 : 24 + Math.min(12, x.lines / 10);
       if (x.takes?.needs && callers.length && sure(s, f.p)) {
         let late = callers.filter((q) => {
           let line = (read2(q.p) || "").split(`
 `).slice(q.line - 1, q.line + 7).join(`
 `), n = argCount(line, s.name);
-          return n != null && n < x.takes.now.length && n <= x.takes.was.length;
+          return n != null && n < x.takes.owed && n <= x.takes.was.length;
         });
         late.length && (weight2 = Math.max(weight2, /\.py$/.test(f.p) ? 87 : 70), x.behind = late, more = `${plural(late.length, "place")} call${late.length === 1 ? "s" : ""} it without that: ${late.slice(0, 2).map((q) => code(`${baseName(q.p)}:${q.line}`)).join(", ")}.`);
       }
-      if (kind === "test" && (weight2 = Math.min(weight2, 12)), own2.sort((a, b) => b.weight - a.weight), s.kind === "value" && kind === "code") {
+      kind === "test" && (weight2 = Math.min(weight2, 12)), own2.sort((a, b) => b.weight - a.weight);
+      let wants = own2.find((o) => o.kind === "takes");
+      if (x.behind && wants && own2[0] !== wants && own2[0].weight < RISK && own2[0].weight <= weight2 && own2.unshift(...own2.splice(own2.indexOf(wants), 1)), x.behind && wants && own2[0] !== wants && (own2.splice(own2.indexOf(wants), 1), cards.push({
+        ...base2,
+        what: "changed",
+        of: s,
+        name: s.name,
+        title: wants.title,
+        more,
+        line: wants.line,
+        side: wants.side,
+        weight: weight2,
+        facts: [wants],
+        users: outside,
+        behind: x.behind,
+        plus: 0,
+        minus: 0
+      }), more = "", x.behind = void 0, weight2 = 0), s.kind === "value" && kind === "code") {
         let each = own2.filter((o) => o.kind === "value" && o.weight >= 50 && o.name !== s.name);
         if (each.length > 1)
           for (let o of each.slice(1))
@@ -3562,6 +3812,28 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
               plus: 0,
               minus: 0
             });
+      }
+      if (s.kind === "function" && kind === "code" && own2.length > 1) {
+        let lines2 = /* @__PURE__ */ new Set([own2[0].line]);
+        for (let o of own2.slice(1)) {
+          let loud = o.weight >= RISK && !lines2.has(o.line) && o.title !== own2[0].title, check = o.kind === "check-new" && own2[0].kind !== "check-new";
+          !loud && !check || check && cards.some((c) => c.of === s && c.facts[0].kind === "check-new") || (lines2.add(o.line), own2.splice(own2.indexOf(o), 1), cards.push({
+            ...base2,
+            what: "changed",
+            of: s,
+            name: o.name || s.name,
+            title: o.title,
+            more: check ? stops([o, ...own2.filter((y) => y.kind === "check-new")]) : o.more || "",
+            line: o.line,
+            side: o.side,
+            weight: o.weight,
+            facts: [o],
+            users: outside,
+            plus: 0,
+            minus: 0
+          }));
+        }
+        own2[0].kind === "check-new" && (own2[0].more = stops(own2.filter((y) => y.kind === "check-new")));
       }
       let lead = own2[0];
       lead && lead.weight > weight2 ? (title = lead.title, more = [lead.more, x.behind ? more : ""].filter(Boolean).join(" ")) : lead?.kind === "takes" && x.behind && (title = lead.title), weight2 = Math.max(weight2, lead?.weight || 0) + Math.min(9, Math.log2(outside.length + 1) * 3);
@@ -3607,7 +3879,31 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
         plus: 0,
         minus: 0
       });
-    if (!cards.some((c) => c.p === f.p || c.sweep && c.users.includes(f.p)) && f.plus + f.minus) {
+    let loose = kind === "code" && f.status === "edited" && !cards.some((c) => c.p === f.p && c.weight >= 20) ? [...real].filter(
+      (r) => /\w/.test(r.s) && !/^\s*(?:import|from|#|\/\/|\*|\/\*|export\s*[{*]|use\b|using\b|require|package\b|["'])/.test(
+        r.s
+      ) && !pieces.some(
+        (x) => r.t === "+" ? x.what !== "gone" && r.b >= x.s.start && r.b <= x.s.end : x.o && r.a >= x.o.start && r.a <= x.o.end
+      )
+    ) : [];
+    if (loose.length >= 4 && family(f.p) && !comment(f, now(f.p) || "", was(f.from || f.p) || "") && cards.push({
+      ...base2,
+      what: "changed",
+      name: baseName(f.p),
+      title: `${code(baseName(f.p))} changed`,
+      more: `${plural(f.plus, "line")} new, ${f.minus} taken out.`,
+      peek: {
+        was: some(loose.filter((r) => r.t === "-")),
+        now: some(loose.filter((r) => r.t === "+"))
+      },
+      line: loose.find((r) => r.t === "+")?.b || f.hunks[0]?.newAt || 1,
+      side: "now",
+      weight: 22,
+      facts: [],
+      users,
+      plus: f.plus,
+      minus: f.minus
+    }), !cards.some((c) => c.p === f.p || c.sweep && c.users.includes(f.p)) && f.plus + f.minus) {
       let only2 = kind === "code" && comment(f, now(f.p) || "", was(f.from || f.p) || "");
       cards.push({
         ...base2,
@@ -3637,7 +3933,11 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
     t ? (t.also ||= []).push({ p: c.p, line: c.line, title: c.title }) : (key && twins.set(key, c), merged.push(c));
   }
   merged.forEach((c, i) => {
-    c.id = `c${i + 1}`, c.level = c.weight >= RISK ? "look" : c.weight >= 20 ? "main" : "small", c.said = S ? c.weight < 20 ? null : said(S, c) : null, c.also && (c.title += ` (${c.also.length + 1} places)`), c.weight = Math.round(c.weight);
+    delete c.of, c.id = `c${i + 1}`, c.level = c.weight >= RISK ? "look" : c.weight >= 20 ? "main" : "small", c.said = S ? c.weight < 20 ? null : said(
+      S,
+      c,
+      merged.filter((x) => x.p === c.p && x.name && x.name !== c.name && x.name.length > 2).map((x) => x.name)
+    ) : null, c.also && (c.title += ` (${c.also.length + 1} places)`), c.weight = Math.round(c.weight);
   });
   let unsaid = merged.filter((c) => c.said === !1 && c.weight >= TELL), lines = files.reduce((n, f) => n + (kindOf(f.p) === "made" ? 0 : f.plus + f.minus), 0);
   return {
@@ -3664,7 +3964,10 @@ function tell({ files, facts, read: read2, was, now, words = "" }) {
     ripple: [...new Set(merged.filter((c) => c.kind === "code").flatMap((c) => c.users || []))].filter((p) => !touched.has(p)).slice(0, 200)
   };
 }
-var some = (rows) => {
+var stops = (list2) => {
+  let all = [...new Map(list2.map((o) => [o.when, o.at])).entries()];
+  return `It stops ${all.slice(0, 3).map(([w, at]) => `${at} ${code(w, all.length > 1 ? 50 : 70)}`).join(", or ")}${all.length > 3 ? `, or ${all.length - 3} more` : ""}.`;
+}, some = (rows) => {
   let l = rows.slice(0, 5).map((r) => hide(r.s.slice(0, 160))), pad = Math.min(...l.map((s) => /^\s*/.exec(s)[0].length));
   return l.length ? l.map((s) => s.slice(pad)).join(`
 `) + (rows.length > 5 ? `
@@ -6683,7 +6986,9 @@ async function sinceCommit({ cwd, words = "" }) {
 async function importTree(id, root, rev) {
   let ls = await gitIn(root)(["ls-tree", "-r", "-z", rev]);
   if (ls == null) return null;
-  let rows = ls.split("\0").map((s) => /^(\d+) (\w+) (\w+)\t([\s\S]+)$/.exec(s)).filter((m) => m && m[2] === "blob" && m[1] !== "120000"), dir = path3.join(folderOf(id), "git"), index = path3.join(
+  let rows = ls.split("\0").map((s) => /^(\d+) (\w+) (\w+)\t([\s\S]+)$/.exec(s)).filter((m) => m && m[2] === "blob");
+  if (process.platform === "win32") for (let m of rows) m[1] === "120000" && (m[1] = "100644");
+  let dir = path3.join(folderOf(id), "git"), index = path3.join(
     folderOf(id),
     `import-${process.pid}-${rev.replace(/\W/g, "").slice(0, 12)}`
   ), run2 = (args, input, env2 = {}) => new Promise((resolve, reject) => {
@@ -6848,7 +7153,7 @@ import fs4 from "node:fs";
 import http from "node:http";
 import path4 from "node:path";
 import { spawn } from "node:child_process";
-var VERSION = "0.1.0", INFO = path4.join(HOME, "server.json"), PORT = Number(process.env.BENTO_PORT) || 4747, TYPES = {
+var VERSION = "0.1.1", INFO = path4.join(HOME, "server.json"), PORT = Number(process.env.BENTO_PORT) || 4747, TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
