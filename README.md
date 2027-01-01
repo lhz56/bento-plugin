@@ -4,11 +4,11 @@
 
 When Claude finishes, or opens a pull request, a small card appears in your session, by itself:
 
-![A card in the terminal: Pull request #12, 2 things changed, 1 not in its description. A check is gone from charge.](media/session.png)
+![Claude’s reply, which only mentions the email, and Bento’s card under it: 2 things changed, 1 your agent didn’t mention. MIN_PASSWORD_LENGTH went from 8 to 6. The question to ask is waiting in the prompt.](media/session.png)
 
-Type `/bento`, and your project is a city. Every building is a file. What changed is lit up, with lines running to everything that relies on it.
+Type `/bento` to see where it happened. Your project is drawn as a few islands, one for each part of it (screens, server, logic, data). Every block is a file, taller for more code. What needs a look is orange, with lines running to what relies on it, and the rest stays pale. Prefer streets and trees? Pick *3D city*. Press *Step by step* to follow the change through your app in the order the code runs (JavaScript, TypeScript and Python).
 
-![The project as a city at night, the changed building lit, and a panel saying one change isn’t in the description](media/city.jpg)
+![The project as five coloured islands of pale blocks, with one orange block labelled 8 to 6, and a panel saying Claude left one thing out: the minimum password length went from 8 to 6](media/city.jpg)
 
 ## Install
 
@@ -21,11 +21,15 @@ In Claude Code:
 
 You need Node 18 or later and Git. There is no account, no key and no setup.
 
+The first time you open it, Bento shows your own last change two ways, in plain words and as code. Press the one you’d rather read: the page, the card and Claude all follow it, and you can switch whenever you like.
+
 ## What you get
 
 - **After each request:** what changed, what matters most, and what your agent's summary left out. When it left something out, the question to ask is waiting in your prompt: press Tab.
 - **When it opens a pull request:** the whole branch, held against its description. Your agent is told what the description leaves out, says why it's there, and offers to add it. Bento never writes to the pull request itself.
-- **`/bento`** Your project as a city, and a short walk through how it works. It uses no turn.
+- **It remembers.** Press *Always keep it at 8* on a change, and Claude is told before it starts work. If a later change breaks that, it's the first thing you see. You can keep a value that has a name, or a check.
+- **Every file has its story:** what you asked, what really changed, and what you weren't told.
+- **`/bento`** Your project as a model of itself, and a short walk through how it works. It uses no turn.
 - **`/bento:changes`** Claude goes through the changes with you, in plain words, checked against the code.
 
 The card is drawn in your terminal, in Claude Code 2.1.314 or later. In the desktop app and VS Code it's made to sit above the prompt, though it's been tried far less there: [say so](https://github.com/lhz56/bento-plugin/issues) if it looks wrong. Anywhere else, the same thing is said in a few lines of text. It's checked on Mac, Windows and Linux.
@@ -49,10 +53,11 @@ It follows who relies on what in JavaScript, TypeScript, Python and Go. In other
 - It leaves out what your `.gitignore` does, plus `.env` files, keys and certificates.
 - Its page is only on your computer, and only opens from the link it gives you.
 - When you use `/bento:open` or `/bento:changes`, or when Claude opens a pull request, what Bento found goes to Claude, as anything Claude reads does.
+- Your rules, and a few lines on what happened before in the files you're asking about, go to Claude along with your message. That's how it knows them.
 - To read a pull request's description, it asks `gh`, the GitHub command your agent has just used.
 
 ## With other agents
 
-Any agent that speaks MCP can use its four tools: `open_project`, `what_changed`, `explain_changes` and `who_uses`. Point it at `node <this folder>/dist/bento.mjs mcp`. For a whole branch, `what_changed` takes `since: "branch"`. The card that appears by itself needs Claude Code; the Bento app follows Codex too.
+Any agent that speaks MCP can use its five tools: `open_project`, `what_changed`, `explain_changes`, `who_uses` and `project_memory`. Point it at `node <this folder>/dist/bento.mjs mcp`. For a whole branch, `what_changed` takes `since: "branch"`. The card that appears by itself needs Claude Code; the Bento app follows Codex too.
 
 MIT licensed. Made by [Lin Zaw](https://github.com/lhz56), part of [Bento](https://takeitapart.app).

@@ -69,7 +69,7 @@ test('a new project is noticed once, and the project’s own Git isn’t touched
   first = gitBefore();
   assert.match(
     hook('prompt', { prompt: 'raise the limit' }).systemMessage,
-    /Bento can see my shop now/,
+    /Bento is on for my shop\. See what its last change really did: http/,
   );
   assert.equal(hook('prompt', { prompt: 'raise the limit' }), null);
   assert.equal(gitBefore(), first);
@@ -166,6 +166,42 @@ test('a note from the page goes with your next message, once', async () => {
   );
   assert.equal(hook('prompt', { prompt: 'next' }), null);
 });
+test('one press keeps a rule: your agent knows it, and hears when it’s broken', async () => {
+  const o = new URL(url).origin;
+  const h = { cookie, 'x-bento': '1' };
+  const id = JSON.parse((await get(`${o}/api/projects`, { cookie })).body)[0].id;
+  const t = JSON.parse((await get(`${o}/api/p/${id}/t/1`, { cookie })).body);
+  const c = t.cards.find((x) => /check is gone/.test(x.title));
+  assert.deepEqual(
+    c.keep.map((x) => [x.side, x.kind]),
+    [['was', 'check']],
+  );
+  const body = JSON.stringify({ n: 1, card: c.id, side: 'was' });
+  assert.equal((await get(`${o}/api/p/${id}/keep`, { cookie }, 'POST', body)).status, 403);
+  const got = JSON.parse((await get(`${o}/api/p/${id}/keep`, h, 'POST', body)).body);
+  assert.equal(got.rules[0].how, 'broken');
+  assert.match(
+    hook('prompt', { prompt: 'go on' }).hookSpecificOutput.additionalContext,
+    /Keep this check in `charge`.*It’s gone now: put it back/,
+  );
+  assert.equal(hook('prompt', { prompt: 'go on' }), null);
+  // (its history was cut short: it's told once more)
+  hook('start', { source: 'compact' });
+  assert.match(
+    hook('prompt', { prompt: 'go on' }).hookSpecificOutput.additionalContext,
+    /Keep this check/,
+  );
+  const story = JSON.parse((await get(`${o}/api/p/${id}/story?p=src/pay.js`, { cookie })).body);
+  assert.ok(story.some((x) => /A check is gone/.test(x.what) && x.miss));
+  const none = JSON.parse(
+    (await get(`${o}/api/p/${id}/drop`, h, 'POST', JSON.stringify({ rule: got.rule }))).body,
+  );
+  assert.deepEqual(none.rules, []);
+  assert.match(
+    hook('prompt', { prompt: 'go on' }).hookSpecificOutput.additionalContext,
+    /none now/,
+  );
+});
 test('the tools answer an agent: what changed, against what it said', async () => {
   const c = spawn(process.execPath, [B, 'mcp'], { env, cwd: app });
   const got = new Map();
@@ -183,7 +219,7 @@ test('the tools answer an agent: what changed, against what it said', async () =
     return got.get(id);
   };
   assert.equal((await ask(1, 'initialize', {})).serverInfo.name, 'bento');
-  assert.equal((await ask(2, 'tools/list', {})).tools.length, 4);
+  assert.equal((await ask(2, 'tools/list', {})).tools.length, 5);
   const t = (
     await ask(3, 'tools/call', {
       name: 'what_changed',
@@ -192,6 +228,7 @@ test('the tools answer an agent: what changed, against what it said', async () =
   ).content[0].text;
   assert.match(t, /A check is gone from charge.*\[not in the summary\]/);
   assert.match(t, /src\/pay\.js:3/);
+  assert.match(t, /Where it sits[^\n]*\nc1\. .*src\/cart\.js.* → \[charge \(src\/pay\.js:\d+\)\]/);
   const note = (
     await ask(4, 'tools/call', {
       name: 'explain_changes',
@@ -204,6 +241,11 @@ test('the tools answer an agent: what changed, against what it said', async () =
       .text,
     /1 import it: src\/cart\.js/,
   );
+  const past = (
+    await ask(6, 'tools/call', { name: 'project_memory', arguments: { question: 'the cart' } })
+  ).content[0].text;
+  assert.match(past, /no rules here/);
+  assert.match(past, /src\/cart\.js/);
   c.stdin.end();
 });
 test('stopped halfway, then asked again: nothing done in between is lost', () => {
@@ -219,7 +261,7 @@ test('stopped halfway, then asked again: nothing done in between is lost', () =>
     last_assistant_message: 'Both are changed now, the total and the limit, as you asked.',
   });
   assert.equal(c.files, 2);
-  assert.ok(c.sky.some((x) => x[2] === 1));
+  assert.ok(c.rows.length);
 });
 test('a pull request: the whole branch, held against its description', async () => {
   const git = (...a) =>
@@ -297,6 +339,34 @@ test('a pull request: the whole branch, held against its description', async () 
     ).length,
     1,
   );
+});
+test('how you like to read a change is asked once, and kept for the page, the card and your agent', async () => {
+  const o = new URL(url).origin;
+  const id = new URL(url).pathname.split('/')[2];
+  const h = { cookie, 'x-bento': '1', 'content-type': 'application/json' };
+  const view = async () => JSON.parse((await get(`${o}/api/p/${id}`, { cookie })).body);
+  assert.equal((await view()).read, '');
+  assert.equal((await get(`${o}/api/read`, { cookie }, 'POST', '{"read":"code"}')).status, 403);
+  assert.equal((await get(`${o}/api/read`, h, 'POST', '{"read":"loud"}')).status, 400);
+  const last = (how) => {
+    hook('prompt', { prompt: 'wait a little' });
+    put('src/wait.js', `export const REQUEST_TIMEOUT = ${how === 'plain' ? 30 : 60};\n`);
+    hook('stop', { last_assistant_message: '' });
+    hook('prompt', { prompt: 'wait longer' });
+    put('src/wait.js', `export const REQUEST_TIMEOUT = ${how === 'plain' ? 60 : 90};\n`);
+    return hook('stop', { last_assistant_message: '' }).systemMessage;
+  };
+  await get(`${o}/api/read`, h, 'POST', '{"read":"plain"}');
+  assert.equal((await view()).read, 'plain');
+  const said = last('plain');
+  assert.match(said, /It waits longer before giving up now\./);
+  assert.doesNotMatch(said, /export const/);
+  await get(`${o}/api/read`, h, 'POST', '{"read":"code"}');
+  assert.match(
+    last('code'),
+    /- export const REQUEST_TIMEOUT = 60;\n {4}\+ export const REQUEST_TIMEOUT = 90;/,
+  );
+  fs.rmSync(path.join(app, 'src/wait.js'));
 });
 test('the folder Bento was first opened from is deleted: every other project still opens', async () => {
   const home = path.join(base, 'home2');
